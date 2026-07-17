@@ -1,14 +1,38 @@
 /**
- * Moonshot AI (Kimi) 图片信息提取服务
- * 支持多图输入，提取物品规格参数
+ * AI 图片信息提取服务
+ * 支持 DeepSeek / Moonshot (Kimi)，自动检测可用 API
+ * 多图输入，提取物品规格参数
  */
 
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 
-// Moonshot API 配置
-const MOONSHOT_API_KEY = process.env.MOONSHOT_API_KEY || "";
-const MOONSHOT_API_URL = "https://api.moonshot.cn/v1/chat/completions";
+// API 供应商配置
+const AI_PROVIDER = (() => {
+  const deepseekKey = process.env.DEEPSEEK_API_KEY;
+  if (deepseekKey && deepseekKey !== "sk-你的API密钥") {
+    return {
+      name: "deepseek",
+      apiKey: deepseekKey,
+      apiUrl: "https://api.deepseek.com/chat/completions",
+      model: "deepseek-chat",
+    };
+  }
+  const moonshotKey = process.env.MOONSHOT_API_KEY;
+  if (moonshotKey && moonshotKey !== "sk-你的API密钥在这里") {
+    return {
+      name: "moonshot",
+      apiKey: moonshotKey,
+      apiUrl: "https://api.moonshot.cn/v1/chat/completions",
+      model: "moonshot-v1-128k",
+    };
+  }
+  return null;
+})();
+
+function isDemoMode() {
+  return AI_PROVIDER === null;
+}
 
 /**
  * 将图片转为base64 data URL（用于HTML内联）
@@ -85,12 +109,14 @@ export interface ExtractionResult {
 export async function extractItemInfoFromImages(
   images: string[]
 ): Promise<ExtractionResult> {
-  // 演示模式：没有API Key时返回模拟数据
-  if (!MOONSHOT_API_KEY || MOONSHOT_API_KEY === "sk-你的API密钥在这里") {
+  if (isDemoMode()) {
     console.log("[Demo Mode] Returning mock data...");
-    await new Promise((r) => setTimeout(r, 1500)); // 模拟处理延迟
+    await new Promise((r) => setTimeout(r, 1500));
     return getMockExtractionResult();
   }
+
+  const provider = AI_PROVIDER!;
+  console.log(`[AI] Using ${provider.name} for extraction...`);
 
   const systemPrompt = `你是一位专业的工业采购信息提取助手。你的任务是从商品图片（可能是淘宝详情页截图）中提取物品的详细信息，用于生成企业RQF（报价请求）文档。
 
@@ -155,14 +181,14 @@ export async function extractItemInfoFromImages(
     });
   }
 
-  const response = await fetch(MOONSHOT_API_URL, {
+  const response = await fetch(provider.apiUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${MOONSHOT_API_KEY}`,
+      Authorization: `Bearer ${provider.apiKey}`,
     },
     body: JSON.stringify({
-      model: "moonshot-v1-128k",
+      model: provider.model,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content },
@@ -174,7 +200,7 @@ export async function extractItemInfoFromImages(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`Moonshot API error: ${response.status} - ${errorText}`);
+    throw new Error(`AI API error (${provider.name}): ${response.status} - ${errorText}`);
   }
 
   const data = await response.json();
@@ -222,9 +248,8 @@ export async function extractItemInfoFromImages(
 export async function supplementItemInfo(
   item: Partial<ExtractedItemInfo>
 ): Promise<Partial<ExtractedItemInfo>> {
-  if (!MOONSHOT_API_KEY) {
-    return item;
-  }
+  if (isDemoMode()) return item;
+  const provider = AI_PROVIDER!;
 
   const prompt = `作为工业采购专家，请根据以下已知信息，补充缺失的技术参数。
 如果无法确定，请给出行业常见值或合理建议。
@@ -242,14 +267,14 @@ ${JSON.stringify(item, null, 2)}
 }`;
 
   try {
-    const response = await fetch(MOONSHOT_API_URL, {
+    const response = await fetch(provider.apiUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${MOONSHOT_API_KEY}`,
+        Authorization: `Bearer ${provider.apiKey}`,
       },
       body: JSON.stringify({
-        model: "moonshot-v1-32k",
+        model: provider.model,
         messages: [
           {
             role: "system",
@@ -300,12 +325,12 @@ export async function generateRQFDocument(
   },
   imageUrls?: string[]
 ): Promise<string> {
-  // 演示模式：没有API Key时返回模拟RQF文档
-  if (!MOONSHOT_API_KEY || MOONSHOT_API_KEY === "sk-你的API密钥在这里") {
+  if (isDemoMode()) {
     console.log("[Demo Mode] Returning mock RQF document...");
     await new Promise((r) => setTimeout(r, 800));
     return getMockRQFDocument(items, companyInfo, imageUrls);
   }
+  const provider = AI_PROVIDER!;
 
   const prompt = `请根据以下提取的物品信息和企业信息，生成一份专业的RQF（Request for Quotation）报价请求文档。
 
@@ -328,14 +353,14 @@ ${JSON.stringify(companyInfo, null, 2)}
 - 章节分明
 - 使用class便于样式调整`;
 
-  const response = await fetch(MOONSHOT_API_URL, {
+  const response = await fetch(provider.apiUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${MOONSHOT_API_KEY}`,
+      Authorization: `Bearer ${provider.apiKey}`,
     },
     body: JSON.stringify({
-      model: "moonshot-v1-128k",
+      model: provider.model,
       messages: [
         {
           role: "system",
