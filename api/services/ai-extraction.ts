@@ -1,14 +1,70 @@
 /**
- * Moonshot AI (Kimi) 图片信息提取服务
- * 支持多图输入，提取物品规格参数
+ * AI 服务 — 图片信息提取 + RQF 文档生成
+ * 支持多 provider：DeepSeek（文本任务优先） + Moonshot/Kimi（图片识别）
  */
 
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 
-// Moonshot API 配置
+// ── Provider 配置 ────────────────────────────────────────────────
+const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || "";
+const DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions";
 const MOONSHOT_API_KEY = process.env.MOONSHOT_API_KEY || "";
 const MOONSHOT_API_URL = "https://api.moonshot.cn/v1/chat/completions";
+
+type LlmConfig = {
+  apiKey: string;
+  apiUrl: string;
+  model: string;
+  provider: "deepseek" | "moonshot";
+};
+
+/** 文本任务优先 DeepSeek，回退 Moonshot */
+function getTextLlmConfig(): LlmConfig | null {
+  if (DEEPSEEK_API_KEY) {
+    return { apiKey: DEEPSEEK_API_KEY, apiUrl: DEEPSEEK_API_URL, model: "deepseek-chat", provider: "deepseek" };
+  }
+  if (MOONSHOT_API_KEY) {
+    return { apiKey: MOONSHOT_API_KEY, apiUrl: MOONSHOT_API_URL, model: "moonshot-v1-32k", provider: "moonshot" };
+  }
+  return null;
+}
+
+/** 图片识别 — DeepSeek 不支持 vision，仅用 Moonshot */
+function getVisionLlmConfig(): LlmConfig | null {
+  if (MOONSHOT_API_KEY) {
+    return { apiKey: MOONSHOT_API_KEY, apiUrl: MOONSHOT_API_URL, model: "moonshot-v1-128k", provider: "moonshot" };
+  }
+  return null;
+}
+
+async function callLlm(
+  config: LlmConfig,
+  body: Record<string, unknown>,
+): Promise<string> {
+  const resp = await fetch(config.apiUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${config.apiKey}`,
+    },
+    body: JSON.stringify({ ...body, model: config.model }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(
+      `${config.provider} API error: ${resp.status} - ${text}`,
+    );
+  }
+  const data = (await resp.json()) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  return data.choices?.[0]?.message?.content || "";
+}
+
+function anyApiKey(): boolean {
+  return !!(DEEPSEEK_API_KEY || MOONSHOT_API_KEY);
+}
 
 /**
  * 将图片转为base64 data URL（用于HTML内联）
@@ -78,17 +134,17 @@ export interface ExtractionResult {
 }
 
 /**
- * 调用Moonshot AI API提取图片中的物品信息
+ * 调用 AI API 提取图片中的物品信息（仅用 Moonshot — DeepSeek 不支持 vision）
  * @param images Base64编码的图片数组
  * @returns 提取的物品信息
  */
 export async function extractItemInfoFromImages(
   images: string[]
 ): Promise<ExtractionResult> {
-  // 演示模式：没有API Key时返回模拟数据
-  if (!MOONSHOT_API_KEY || MOONSHOT_API_KEY === "sk-你的API密钥在这里") {
-    console.log("[Demo Mode] Returning mock data...");
-    await new Promise((r) => setTimeout(r, 1500)); // 模拟处理延迟
+  const visionCfg = getVisionLlmConfig();
+  if (!visionCfg) {
+    console.log("[Demo Mode] No vision-capable API key (Moonshot), returning mock data...");
+    await new Promise((r) => setTimeout(r, 1500));
     return getMockExtractionResult();
   }
 
@@ -97,12 +153,12 @@ export async function extractItemInfoFromImages(
 请仔细分析图片中的文字和图形信息，提取以下字段：
 1. 物品名称（itemName）
 2. 规格型号（specification）
-3. 材质（material）：如铝合金6063、不锈钢304、Q235等
+3. 材质（material）：如铝合金6063、不锈钢304、Q235、亚克力PMMA等
 4. 尺寸信息（mm）：
    - 长度（length）
    - 宽度（width）
    - 高度/厚度（height）
-5. 截面形状（crossSection）：如圆形管、方管、矩形管、T型材、L角铝、异形材等
+5. 截面形状（crossSection）：如圆形管、方管、矩形管、T型材、异形裁切等
 6. 截面参数（crossSectionParams）：
    - 形状类型（shape）
    - 壁厚（wallThickness）
@@ -110,7 +166,7 @@ export async function extractItemInfoFromImages(
 7. 公差要求（tolerance）
 8. 数量（quantity）
 9. 单位（unit）
-10. 表面处理（surfaceTreatment）：如阳极氧化、喷涂、电镀等
+10. 表面处理（surfaceTreatment）：如阳极氧化、喷涂、电镀、UV印刷等
 11. 备注（remarks）
 
 重要规则：
@@ -155,30 +211,14 @@ export async function extractItemInfoFromImages(
     });
   }
 
-  const response = await fetch(MOONSHOT_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${MOONSHOT_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "moonshot-v1-128k",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content },
-      ],
-      temperature: 0.1,
-      response_format: { type: "json_object" },
-    }),
+  const rawContent = await callLlm(visionCfg, {
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content },
+    ],
+    temperature: 0.1,
+    response_format: { type: "json_object" },
   });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Moonshot API error: ${response.status} - ${errorText}`);
-  }
-
-  const data = await response.json();
-  const rawContent = data.choices?.[0]?.message?.content || "";
 
   try {
     const parsed = JSON.parse(rawContent);
@@ -215,16 +255,15 @@ export async function extractItemInfoFromImages(
 }
 
 /**
- * 智能补充缺失信息
+ * 智能补充缺失信息（优先 DeepSeek，回退 Moonshot）
  * @param item 已提取的物品信息
  * @returns 补充后的信息
  */
 export async function supplementItemInfo(
   item: Partial<ExtractedItemInfo>
 ): Promise<Partial<ExtractedItemInfo>> {
-  if (!MOONSHOT_API_KEY) {
-    return item;
-  }
+  const textCfg = getTextLlmConfig();
+  if (!textCfg) return item;
 
   const prompt = `作为工业采购专家，请根据以下已知信息，补充缺失的技术参数。
 如果无法确定，请给出行业常见值或合理建议。
@@ -242,31 +281,18 @@ ${JSON.stringify(item, null, 2)}
 }`;
 
   try {
-    const response = await fetch(MOONSHOT_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${MOONSHOT_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: "moonshot-v1-32k",
-        messages: [
-          {
-            role: "system",
-            content:
-              "你是工业铝型材和金属材料采购专家，精通各类工业材料的规格参数。",
-          },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.3,
-        response_format: { type: "json_object" },
-      }),
+    const rawContent = await callLlm(textCfg, {
+      messages: [
+        {
+          role: "system",
+          content: "你是工业材料采购专家，精通各类工业材料的规格参数。",
+        },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.3,
+      response_format: { type: "json_object" },
     });
 
-    if (!response.ok) return item;
-
-    const data = await response.json();
-    const rawContent = data.choices?.[0]?.message?.content || "";
     const parsed = JSON.parse(rawContent);
 
     return {
@@ -282,7 +308,7 @@ ${JSON.stringify(item, null, 2)}
 }
 
 /**
- * 生成RQF文档内容
+ * 生成RQF文档内容（优先 DeepSeek，回退 Moonshot）
  * @param items 提取的物品列表
  * @param companyInfo 企业信息
  * @returns RQF文档HTML内容
@@ -301,11 +327,13 @@ export async function generateRQFDocument(
   imageUrls?: string[]
 ): Promise<string> {
   // 演示模式：没有API Key时返回模拟RQF文档
-  if (!MOONSHOT_API_KEY || MOONSHOT_API_KEY === "sk-你的API密钥在这里") {
-    console.log("[Demo Mode] Returning mock RQF document...");
+  if (!anyApiKey()) {
+    console.log("[Demo Mode] No API key configured, returning mock RQF document...");
     await new Promise((r) => setTimeout(r, 800));
     return getMockRQFDocument(items, companyInfo, imageUrls);
   }
+
+  const textCfg = getTextLlmConfig()!;
 
   const prompt = `请根据以下提取的物品信息和企业信息，生成一份专业的RQF（Request for Quotation）报价请求文档。
 
@@ -328,37 +356,22 @@ ${JSON.stringify(companyInfo, null, 2)}
 - 章节分明
 - 使用class便于样式调整`;
 
-  const response = await fetch(MOONSHOT_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${MOONSHOT_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "moonshot-v1-128k",
-      messages: [
-        {
-          role: "system",
-          content: "你是专业的采购文档撰写专家，精通RQF报价请求文档的编写。",
-        },
-        { role: "user", content: prompt },
-      ],
-      temperature: 0.2,
-    }),
+  const rawContent = await callLlm(textCfg, {
+    messages: [
+      {
+        role: "system",
+        content: "你是专业的采购文档撰写专家，精通RQF报价请求文档的编写。",
+      },
+      { role: "user", content: prompt },
+    ],
+    temperature: 0.2,
   });
 
-  if (!response.ok) {
-    throw new Error("生成RQF文档失败");
-  }
-
-  const data = await response.json();
-  const content = data.choices?.[0]?.message?.content || "";
-
   // 提取HTML内容（去除markdown代码块标记）
-  const htmlMatch = content.match(/```html\n?([\s\S]*?)```/) ||
-    content.match(/```\n?([\s\S]*?)```/) || [null, content];
+  const htmlMatch = rawContent.match(/```html\n?([\s\S]*?)```/) ||
+    rawContent.match(/```\n?([\s\S]*?)```/) || [null, rawContent];
 
-  return htmlMatch[1]?.trim() || content;
+  return htmlMatch[1]?.trim() || rawContent;
 }
 
 // ==================== 演示模式模拟数据 ====================
@@ -597,7 +610,7 @@ function getMockRQFDocument(
   <h2 style="font-size: 16px; color: #1e40af; border-left: 4px solid #2563eb; padding-left: 10px; margin-bottom: 15px;">
     采购物品清单
   </h2>
-  
+
   <table style="width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 25px;">
     <thead>
       <tr style="background: #dbeafe;">

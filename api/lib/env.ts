@@ -18,4 +18,5 @@ export const env = {
   ownerUnionId: process.env.OWNER_UNION_ID ?? "",
   wechatAppId: process.env.WECHAT_APP_ID ?? "",
   wechatAppSecret: process.env.WECHAT_APP_SECRET ?? "",
+  deepseekApiKey: process.env.DEEPSEEK_API_KEY ?? "",
 };
