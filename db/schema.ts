@@ -12,11 +12,18 @@ import {
 } from "drizzle-orm/mysql-core";
 
 // ==========================================
-// 用户表（认证系统自带）
+// 用户表（认证系统自带 — Kimi OAuth / 微信登录）
 // ==========================================
 export const users = mysqlTable("users", {
   id: serial("id").primaryKey(),
-  unionId: varchar("unionId", { length: 255 }).notNull().unique(),
+  // Kimi OAuth 用户唯一标识（微信登录时可为空）
+  unionId: varchar("unionId", { length: 255 }).unique(),
+  // 微信 OpenID（Kimi 登录时可为空）
+  wechatOpenId: varchar("wechatOpenId", { length: 255 }).unique(),
+  // 微信 UnionID（跨应用统一标识，可为空）
+  wechatUnionId: varchar("wechatUnionId", { length: 255 }),
+  // 登录方式
+  loginType: mysqlEnum("loginType", ["kimi", "wechat"]).default("kimi").notNull(),
   name: varchar("name", { length: 255 }),
   email: varchar("email", { length: 320 }),
   avatar: text("avatar"),
